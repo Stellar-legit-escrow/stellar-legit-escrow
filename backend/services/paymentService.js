@@ -52,6 +52,20 @@ async function createCheckoutSession({ address, amountUsd, escrowId }) {
           unit_amount: Math.round(amountUsd * 100),
         },
         quantity: 1,
+      }],
+      mode: 'payment',
+      metadata: { address, escrowId },
+      success_url: `${process.env.FRONTEND_URL}/escrow/${escrowId}?payment=success`,
+      cancel_url: `${process.env.FRONTEND_URL}/escrow/${escrowId}?payment=cancelled`,
+    });
+
+    const payment = await prisma.payment.create({
+      data: {
+        sessionId: session.id,
+        address,
+        amountUsd,
+        escrowId,
+        status: 'pending',
       },
     ],
     success_url: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/payments/success?session_id={CHECKOUT_SESSION_ID}`,
@@ -168,3 +182,5 @@ export default {
   refund,
   handleWebhook,
 };
+
+export default paymentService;
