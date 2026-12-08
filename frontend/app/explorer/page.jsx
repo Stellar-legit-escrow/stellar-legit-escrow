@@ -49,6 +49,7 @@ function normaliseEscrow(e) {
 
 function ExplorerContent() {
   const router = useRouter();
+  const { address, signTx } = useWallet();
   const { filters, setFilter, resetFilters, copyFilterUrl, activeFilterCount, apiQueryString } =
     useEscrowFilterParams();
   const { compareIds, toggleCompare, removeCompare, clearCompare, isCompareSelected } =
@@ -68,6 +69,43 @@ function ExplorerContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [disputeEscrowId, setDisputeEscrowId] = useState(null);
+
+  const {
+    selectedIds,
+    isSelectMode,
+    toggleSelectMode,
+    toggleSelect,
+    selectAll,
+    clearSelection,
+  } = useEscrowSelection();
+
+  const {
+    isOpen: isBulkOpen,
+    step: bulkStep,
+    actionType: bulkActionType,
+    selectedEscrows: bulkSelectedEscrows,
+    eligibilityMap: bulkEligibilityMap,
+    isCheckingEligibility: bulkIsCheckingEligibility,
+    executionProgress: bulkExecutionProgress,
+    isExecuting: bulkIsExecuting,
+    undoToast,
+    openDialog: openBulkDialog,
+    closeDialog: closeBulkDialog,
+    nextStep: nextBulkStep,
+    prevStep: prevBulkStep,
+    executeAction: executeBulkAction,
+    retryFailed: retryBulkFailed,
+    triggerExport: triggerBulkExport,
+    triggerUndo: triggerBulkUndo,
+    closeUndoToast,
+  } = useBulkAction({
+    escrows,
+    setEscrows,
+    selectedIds,
+    clearSelection,
+    address,
+    signTx,
+  });
 
   useEffect(() => {
     setSearch(filters.q);
@@ -297,6 +335,38 @@ function ExplorerContent() {
       {disputeEscrowId !== null && (
         <DisputeModal isOpen onClose={() => setDisputeEscrowId(null)} escrowId={disputeEscrowId} />
       )}
+
+      <BulkActionBar
+        selectedCount={selectedIds.length}
+        isSelectMode={isSelectMode}
+        onExitSelectMode={toggleSelectMode}
+        onTriggerAction={(type) => {
+          if (type === 'export') {
+            triggerBulkExport();
+          } else {
+            openBulkDialog(type);
+          }
+        }}
+        undoToast={undoToast}
+        onUndo={triggerBulkUndo}
+        onCloseUndo={closeUndoToast}
+      />
+
+      <BulkConfirmDialog
+        isOpen={isBulkOpen}
+        onClose={closeBulkDialog}
+        step={bulkStep}
+        actionType={bulkActionType}
+        selectedEscrows={bulkSelectedEscrows}
+        eligibilityMap={bulkEligibilityMap}
+        isCheckingEligibility={bulkIsCheckingEligibility}
+        executionProgress={bulkExecutionProgress}
+        isExecuting={bulkIsExecuting}
+        onNext={nextBulkStep}
+        onPrev={prevBulkStep}
+        onExecute={executeBulkAction}
+        onRetryFailed={retryBulkFailed}
+      />
     </div>
   );
 }
