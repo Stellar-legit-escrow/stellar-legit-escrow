@@ -47,3 +47,13 @@ export async function buildSignAndBroadcastCreateEscrow(params: unknown) {
   // Broadcast via frontend helper which posts to backend
   return (stellar as unknown as Record<string, (p: unknown) => Promise<unknown>>)['broadcastTransaction'](signed);
 }
+
+export async function signAndBroadcast(signedXdr: string) {
+  return (stellar as unknown as Record<string, (p: unknown) => Promise<unknown>>)['broadcastTransaction'](signedXdr);
+}
+
+export default {
+  signWithFreighter,
+  buildSignAndBroadcastCreateEscrow,
+  signAndBroadcast,
+};

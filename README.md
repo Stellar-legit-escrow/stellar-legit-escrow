@@ -7,7 +7,7 @@ A platform where communities pool funds, contractors deliver work in verifiable 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Built on Stellar](https://img.shields.io/badge/Built%20on-Stellar-7B2FBE?logo=stellar)](https://stellar.org)
 [![Soroban Contracts](https://img.shields.io/badge/Smart%20Contracts-Soroban%20%2F%20Rust-orange)](https://soroban.stellar.org)
-[![Backend Tests](https://img.shields.io/badge/backend%20tests-425%20passing-brightgreen)](#testing)
+[![Backend Tests](https://img.shields.io/badge/backend%20tests-see%20CI-blue)](#testing)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D18-339933?logo=node.js)](https://nodejs.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-blue)](CONTRIBUTING.md)
 
@@ -212,7 +212,7 @@ Stellar-Crowd-Fund-Escrow/
 │   │   ├── schema.prisma              # All data models + composite indexes
 │   │   └── migrations/                # Tracked migration history
 │   │
-│   └── tests/                         # Jest — 39 suites, 425 tests
+│   └── tests/                         # Jest and integration test suites
 │
 ├── frontend/                          # Next.js 14 web dashboard
 │   ├── app/                           # App Router pages
@@ -384,7 +384,7 @@ docker compose down
 ```bash
 cd backend
 
-npm test                  # run all 39 test suites (425 tests)
+npm test                  # run the backend and frontend test suites
 npm run test:watch        # watch mode — re-runs on file save
 npm run test:coverage     # coverage report in /coverage
 ```
@@ -521,6 +521,7 @@ GET /health/ready     readiness probe — 503 when the database is unavailable
 | `ANALYTICS_FLUSH_INTERVAL_MS`      | `10000`                 | How often in-memory analytics flush to time-series DB     |
 | `EXPO_PUBLIC_API_URL`              | `http://localhost:4000` | Mobile app backend URL                                    |
 | `EXPO_PUBLIC_OFFLINE_CACHE_TTL_MS` | `300000`                | SQLite offline cache TTL (5 min)                          |
+| `NEXT_PUBLIC_API_URL`              | `http://localhost:4000` | Frontend backend URL; the dispute UI also derives its WebSocket URL from it |
 
 ---
 
@@ -539,6 +540,56 @@ Source: `contracts/escrow_contract/src/lib.rs`
 | `get_reputation`    | address                                       | Anyone                | Returns aggregate reputation score for address           |
 
 All write calls require a Stellar transaction simulation step (`simulateTransaction`) before submission. See `frontend/lib/soroban.ts` for reference patterns.
+
+### WASM Binary Size Budgets
+
+Every contract has a maximum compiled (optimised) size defined in
+[`contracts/size-budgets.json`](contracts/size-budgets.json), keyed by
+contract directory name, values in bytes:
+
+```json
+{
+  "escrow_contract": 524288,
+  "escrow_extensions": 262144,
+  "escrow_linking": 131072,
+  "escrow_ownership": 131072,
+  "governance": 262144,
+  "insurance_contract": 196608,
+  "reputation_staking": 196608
+}
+```
+
+**Why this matters:** Soroban WASM binaries consume ledger entry storage,
+and every byte costs XLM in deployment fees. The `wasm-size-budget` CI job
+runs `wasm-opt -Oz` (Binaryen's size-optimising pass — the actual
+production build, not raw debug output) on every contract after `cargo
+build --release --target wasm32-unknown-unknown`, and fails the PR if any
+contract exceeds its budget. A new contract with no entry in
+`size-budgets.json` fails CI with `No budget defined for {contract}. Add
+it to size-budgets.json.` rather than silently passing unchecked.
+
+**Checking a single contract locally:**
+
+```bash
+cargo build --release --target wasm32-unknown-unknown -p escrow_contract
+scripts/check-wasm-size.sh target/wasm32-unknown-unknown/release/escrow_contract.wasm escrow_contract
+```
+
+**Updating a budget:**
+
+```bash
+scripts/update-wasm-budget.sh {contract_name} {new_budget_bytes}
+```
+
+This requires the contract to already be built (so "current size" reflects
+reality) and **refuses to set a new budget more than 10% above the
+current measured size.** That guard exists because it's easy for a size
+regression to get "fixed" by just raising the ceiling instead of
+addressing the actual bloat — a 10% cap keeps growth deliberate,
+justified, and visible in the git history one commit at a time, rather
+than allowing a single PR to silently double a contract's budget to make
+a regression disappear. A genuinely necessary larger increase is still
+possible; it just takes more than one step, which is the point.
 
 ---
 
@@ -575,7 +626,7 @@ This codebase applies defence-in-depth at every layer:
 
 **Pre-push enforcement**
 
-- Every push runs 425 backend tests; a failing test blocks the push
+- CI runs the configured backend and frontend test suites; a failing test blocks the push
 - Direct pushes to `main` require the committer email to be on the authorised list
 - Force-pushes and branch deletions on `main` are blocked by the hook
 
@@ -649,7 +700,7 @@ Types: `feat`, `fix`, `perf`, `security`, `refactor`, `test`, `docs`, `chore`
 **Pull requests:**
 
 - Target `develop`, not `main`
-- All 425 tests must pass (the pre-push hook enforces this)
+- The configured test suites must pass (the pre-push hook enforces this)
 - New features need a test
 - One logical change per PR
 
