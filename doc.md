@@ -17,7 +17,7 @@ The intended precedence is:
 3. Hostname (`x-forwarded-host`, then `host`)
 4. Default tenant, only when no usable explicit selector was supplied
 
-A higher-priority selector determines the result when multiple selectors are present. A supplied but unmatched explicit selector should not silently fall through to a lower-priority selector or the default tenant. This avoids selecting a different tenant than the request explicitly identified. Requests with no usable selector retain the existing default-tenant behavior.
+A higher-priority selector wins when it matches. If it does not match, resolution tries the next supplied selector in order. If none match, the request returns 404; explicit selectors never fall through to the default tenant. Requests with no usable selector retain the existing default-tenant behavior.
 
 No other response shape, tenant context behavior, selected tenant fields, or downstream request behavior should change.
 
@@ -30,7 +30,7 @@ Logs and errors must be deterministic and must not include raw selector values, 
 ## Expected Paths
 
 - **Success:** a valid ID, slug, hostname, or default lookup resolves an active tenant, attaches it to the request and response locals, sets `X-Tenant-Slug`, establishes tenant async context, and continues the request.
-- **Explicit selector miss:** the highest-priority usable selector does not resolve; return the existing 404 response and do not continue to a lower-priority selector or the default tenant.
+- **Selector miss:** if a higher-priority selector does not resolve, try the next supplied selector. If none resolve, return the existing 404 response without falling back to the default tenant.
 - **Inactive tenant:** a resolved tenant is not active; return the existing 403 response and do not continue the request.
 - **No selector:** resolve the default tenant as before. If it is unavailable, return the existing 404 response.
 - **Lookup error:** pass the error to Express `next(err)` as before; telemetry must not replace or expose the error details to the client.
@@ -41,7 +41,7 @@ Automated middleware tests should cover:
 
 1. Successful resolution and all existing tenant-context side effects.
 2. Multiple selectors with conflicting matches, proving ID takes precedence over slug and hostname.
-3. An explicit-selector miss, proving there is no fallback to another selector or to the default tenant.
+3. A higher-priority selector miss falls through to the next supplied selector, but never to the default tenant.
 4. An inactive tenant returning 403.
 5. No-selector default resolution, retaining the current behavior.
 6. Telemetry labels and correlated logs for representative success and failure outcomes, asserting that raw tenant identifiers and hostnames are absent.
