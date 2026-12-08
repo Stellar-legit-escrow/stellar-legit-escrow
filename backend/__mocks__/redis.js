@@ -15,9 +15,7 @@ const mockClient = {
   rpush: jest.fn().mockResolvedValue(1),
   lpush: jest.fn().mockResolvedValue(1),
   lrange: jest.fn().mockResolvedValue([]),
-  on: jest.fn((event, cb) => {
-    if (event === 'ready') cb();
-  }),
+  on: jest.fn(),
 };
 
 export const createClient = jest.fn(() => mockClient);
