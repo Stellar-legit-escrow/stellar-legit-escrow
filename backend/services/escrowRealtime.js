@@ -104,3 +104,34 @@ export function broadcastEscrowEvent(escrowId, eventType, data) {
   }
   return reached;
 }
+
+/**
+ * Publish a domain event to the events channel. Resolves once the publish is
+ * acknowledged by Redis; rejects if Redis is unavailable so the caller can
+ * fall back to the failed-events table.
+ *
+ * @param {object} event - serialisable domain event
+ * @returns {Promise<{ channel: string }>}
+ */
+export async function emitEscrowEvent(event) {
+  const client = getClient();
+  const payload = JSON.stringify({ ...event, emittedAt: Date.now() });
+  await client.publish(EVENTS_CHANNEL, payload);
+  return { channel: EVENTS_CHANNEL };
+}
+
+/**
+ * Broadcast a lightweight escrow state update (used by the indexer / websocket
+ * layer). Same semantics as emitEscrowEvent.
+ *
+ * @param {object} update
+ * @returns {Promise<{ channel: string }>}
+ */
+export async function broadcastEscrowUpdate(update) {
+  const client = getClient();
+  const payload = JSON.stringify({ ...update, emittedAt: Date.now() });
+  await client.publish(UPDATES_CHANNEL, payload);
+  return { channel: UPDATES_CHANNEL };
+}
+
+export default { emitEscrowEvent, broadcastEscrowUpdate, EVENTS_CHANNEL, UPDATES_CHANNEL };

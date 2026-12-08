@@ -6,11 +6,19 @@ const prismaMock = {
   },
 };
 
+const loggerMock = {
+  info: jest.fn(),
+};
+
 jest.unstable_mockModule('../lib/prisma.js', () => ({
   default: prismaMock,
 }));
+jest.unstable_mockModule('../lib/logger.js', () => ({
+  createModuleLogger: jest.fn(() => loggerMock),
+}));
 
 const { default: tenantMiddleware } = await import('../api/middleware/tenant.js');
+const { tenantResolutionTotal } = await import('../lib/metrics.js');
 
 function createRes() {
   return {
@@ -35,6 +43,7 @@ function createRes() {
 describe('tenant middleware', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    tenantResolutionTotal.reset();
   });
 
   it('resolves a tenant from the request header and seeds async context', async () => {
@@ -62,12 +71,133 @@ describe('tenant middleware', () => {
 
     expect(prismaMock.tenant.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { OR: [{ slug: 'acme' }] },
+        where: { slug: 'acme' },
       }),
     );
     expect(req.tenant).toEqual(tenant);
     expect(next).toHaveBeenCalled();
     expect(res.headers['X-Tenant-Slug']).toBe('acme');
+    expect(await tenantResolutionTotal.get()).toEqual(
+      expect.objectContaining({
+        values: [
+          expect.objectContaining({
+            labels: { source: 'tenant_slug', outcome: 'resolved' },
+            value: 1,
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('uses tenant ID before slug and hostname when selectors conflict', async () => {
+    const idTenant = { id: 'id-match', slug: 'id-tenant', status: 'active' };
+    prismaMock.tenant.findFirst.mockResolvedValueOnce(idTenant);
+
+    const req = {
+      headers: {
+        'x-tenant-id': 'id-match',
+        'x-tenant-slug': 'slug-match',
+        host: 'host-match.example.com',
+      },
+    };
+    const res = createRes();
+    const next = jest.fn();
+
+    await tenantMiddleware(req, res, next);
+
+    expect(prismaMock.tenant.findFirst).toHaveBeenCalledTimes(1);
+    expect(prismaMock.tenant.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'id-match' } }),
+    );
+    expect(req.tenant).toBe(idTenant);
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('tries lower-priority selectors when a higher-priority selector misses', async () => {
+    const slugTenant = { id: 'slug-match', slug: 'acme', status: 'active' };
+    prismaMock.tenant.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(slugTenant);
+
+    const req = {
+      headers: {
+        'x-tenant-id': 'secret-id',
+        'x-tenant-slug': 'acme',
+      },
+    };
+    const res = createRes();
+    const next = jest.fn();
+
+    await tenantMiddleware(req, res, next);
+
+    expect(prismaMock.tenant.findFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ where: { id: 'secret-id' } }),
+    );
+    expect(prismaMock.tenant.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ where: { slug: 'acme' } }),
+    );
+    expect(req.tenant).toBe(slugTenant);
+    expect(loggerMock.info).toHaveBeenCalledWith(
+      { event: 'tenant_resolution', source: 'tenant_slug', outcome: 'resolved' },
+      'Tenant resolution completed',
+    );
+    expect(JSON.stringify(loggerMock.info.mock.calls)).not.toContain('secret-id');
+  });
+
+  it('prefers tenant ID over slug and hostname when multiple selectors are supplied', async () => {
+    const tenantById = {
+      id: 'tenant_id',
+      slug: 'by-id',
+      status: 'active',
+    };
+    prismaMock.tenant.findFirst.mockResolvedValue(tenantById);
+
+    const req = {
+      headers: {
+        'x-tenant-id': 'tenant_id',
+        'x-tenant-slug': 'by-slug',
+        host: 'by-host.example.com',
+      },
+    };
+    const res = createRes();
+    const next = jest.fn();
+
+    await tenantMiddleware(req, res, next);
+
+    expect(prismaMock.tenant.findFirst).toHaveBeenCalledTimes(1);
+    expect(prismaMock.tenant.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'tenant_id' } }),
+    );
+    expect(req.tenant).toBe(tenantById);
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('tries the next selector when a higher-priority tenant ID does not match', async () => {
+    const tenantBySlug = {
+      id: 'tenant_slug',
+      slug: 'by-slug',
+      status: 'active',
+    };
+    prismaMock.tenant.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(tenantBySlug);
+
+    const req = {
+      headers: {
+        'x-tenant-id': 'missing-tenant',
+        'x-tenant-slug': 'by-slug',
+        host: 'by-host.example.com',
+      },
+    };
+    const res = createRes();
+    const next = jest.fn();
+
+    await tenantMiddleware(req, res, next);
+
+    expect(prismaMock.tenant.findFirst.mock.calls.map(([query]) => query.where)).toEqual([
+      { id: 'missing-tenant' },
+      { slug: 'by-slug' },
+    ]);
+    expect(req.tenant).toBe(tenantBySlug);
+    expect(next).toHaveBeenCalled();
   });
 
   it('falls back to the default tenant when no identifier is supplied', async () => {
@@ -112,6 +242,28 @@ describe('tenant middleware', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.body).toEqual({ error: 'Tenant not found' });
+    expect(next).not.toHaveBeenCalled();
+    expect(loggerMock.info).toHaveBeenCalledWith(
+      { event: 'tenant_resolution', source: 'tenant_id', outcome: 'not_found' },
+      'Tenant resolution completed',
+    );
+  });
+
+  it('returns 403 for an inactive matched tenant', async () => {
+    prismaMock.tenant.findFirst.mockResolvedValue({
+      id: 'inactive',
+      slug: 'inactive',
+      status: 'disabled',
+    });
+
+    const req = { headers: { 'x-tenant-id': 'inactive' } };
+    const res = createRes();
+    const next = jest.fn();
+
+    await tenantMiddleware(req, res, next);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({ error: 'Tenant is not active' });
     expect(next).not.toHaveBeenCalled();
   });
 });
