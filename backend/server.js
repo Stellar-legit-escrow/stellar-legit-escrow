@@ -12,6 +12,7 @@ import compressionMiddleware from './middleware/compression.js';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
+import { helmetOptions, permissionsPolicyMiddleware } from './config/helmetOptions.js';
 import { requestLogger } from './lib/logger.js';
 
 import cookieParser from 'cookie-parser';
@@ -26,14 +27,17 @@ import docsRouter from './docs/index.js';
 import disputeRoutes from './api/routes/disputeRoutes.js';
 import searchRoutes from './api/routes/searchRoutes.js';
 import escrowRoutes from './api/routes/escrowRoutes.js';
+import documentRoutes from './api/routes/documentRoutes.js';
 import eventRoutes from './api/routes/eventRoutes.js';
 import kycRoutes from './api/routes/kycRoutes.js';
 import adminRoutes from './api/routes/adminRoutes.js';
+import adminRateLimitsRoutes from './api/routes/adminRateLimits.js';
 import analyticsRoutes from './api/routes/analyticsRoutes.js';
 import notificationRoutes from './api/routes/notificationRoutes.js';
 import paymentRoutes from './api/routes/paymentRoutes.js';
 import relayerRoutes from './api/routes/relayerRoutes.js';
 import reputationRoutes from './api/routes/reputationRoutes.js';
+import reputationScoringRoutes from './api/routes/reputationScoringRoutes.js';
 import userRoutes from './api/routes/userRoutes.js';
 import auditRoutes from './api/routes/auditRoutes.js';
 import authRoutes from './api/routes/authRoutes.js';
@@ -75,7 +79,11 @@ import { syncFromPrisma, ensureIndex } from './services/reputationSearchService.
 import { createGateway } from './gateway/index.js';
 import queueDashboardRoutes from './api/routes/queueDashboardRoutes.js';
 import chatRoutes from './api/routes/chatRoutes.js';
+import streamRoutes from './api/routes/streamRoutes.js';
+import { startIndexer as startStreamingIndexer } from './services/streamingIndexer.js';
 import { startAnalyticsWorker } from './workers/analyticsWorker.js';
+import { startLedgerBalanceWorker } from './workers/ledgerBalanceWorker.js';
+import { startPriceOracleWorker } from './workers/priceOracleWorker.js';
 
 // Attach Prisma query instrumentation (metrics + traces)
 attachPrismaMetrics(prisma);
@@ -96,7 +104,8 @@ const sentryErrorHandler =
 // Attaches trace context and request data to every event captured downstream.
 app.use(sentryRequestHandler);
 
-app.use(helmet());
+app.use(helmet(helmetOptions));
+app.use(permissionsPolicyMiddleware);
 app.use(compressionMiddleware);
 app.use(metricsMiddleware);
 app.use(responseTime);
@@ -196,15 +205,24 @@ app.get('/api/csrf-token', generateCsrfToken);
 // Auth is handled by the gateway above — no per-route authMiddleware needed.
 app.use('/api/health', healthRoutes);
 app.use('/ws/health', wsHealthRoutes);
+
+// Root-level liveness endpoint for load balancers / deploy pipelines that
+// expect the conventional /healthz path (e.g. blue-green smoke tests).
+// Deliberately a thin liveness check, not the full dependency check that
+// /api/health/ready does — a slow DB shouldn't fail a smoke-test gate that
+// only wants to know "did the new container start".
+app.get('/healthz', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.use('/api', tenantMiddleware);
 app.use('/api/auth', authRoutes);
 app.use('/api/tenant', tenantRoutes);
 app.use('/api/escrows', escrowRoutes);
+app.use('/api/documents', documentRoutes);
 
 // ── API Documentation ─────────────────────────────────────────────────────────
 setupSwagger(app);
 app.use('/api/users', userRoutes);
 app.use('/api/reputation', reputationRoutes);
+app.use('/api/reputation/scoring', reputationScoringRoutes);
 app.use('/api/disputes', disputeRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/events', eventRoutes);
@@ -213,10 +231,12 @@ app.use('/api/v1/webhooks', webhooksV1Routes);
 app.use('/api/kyc', kycRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/relayer', relayerRoutes);
+app.use('/api/v1/relayer', relayerRoutes);
 app.use('/api/audit', auditRoutes);
 app.use('/api/compliance', complianceRoutes);
 app.use('/api/incidents', incidentRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/admin', adminRateLimitsRoutes);
 app.use('/api/v1/admin/analytics', analyticsRoutes);
 app.use('/api/batch', batchRoutes);
 app.use('/api/search', searchRoutes);
@@ -224,6 +244,7 @@ app.use('/api/chat', chatRoutes);
 app.use('/api/v1/templates', templateRoutes);
 app.use('/api/insurance', insuranceRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/v1/streams', streamRoutes);
 app.use('/metrics', metricsRoutes);
 app.use('/admin/queues', queueDashboardRoutes);
 app.use('/.well-known', wellKnownRoutes);
@@ -315,6 +336,9 @@ async function startServer() {
         logger.info('[ComplianceService] Scheduler started');
         logger.info('[WebSocket] Server attached');
 
+        startPriceOracleWorker();
+        logger.info('[PriceOracle] Cache pre-warm worker started');
+
         try {
           const eventWorker = createEventWorker();
           const deadLetterWorker = createDeadLetterWorker();
@@ -342,10 +366,20 @@ async function startServer() {
           logger.error({ err, component: 'indexer' }, 'Indexer failed to start');
           Sentry.captureException(err, { tags: { component: 'indexer' } });
         });
+        startStreamingIndexer().catch((err) => {
+          logger.error({ err, component: 'streaming-indexer' }, 'Streaming indexer failed to start');
+          Sentry.captureException(err, { tags: { component: 'streaming-indexer' } });
+        });
         startRpcMonitor();
 
         startAnalyticsWorker();
         logger.info('[Analytics] Worker + cron started');
+
+        startLedgerBalanceWorker().catch((err) => {
+          logger.error({ err, component: 'ledger-balance-worker' }, 'Ledger balance worker failed to start');
+          Sentry.captureException(err, { tags: { component: 'ledger-balance-worker' } });
+        });
+        logger.info('[LedgerBalance] Daily invariant-check worker started');
 
         // Reputation ES sync — ensure index + initial sync on startup
         ensureIndex().then(() =>
