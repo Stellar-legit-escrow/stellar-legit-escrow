@@ -57,6 +57,7 @@ model Tenant {
   failedEvents         FailedEvent[]
   chatRoomKeys         ChatRoomKey[]
   chatMessages         ChatMessage[]
+  ledgerEntries        LedgerEntry[]
 
   @@map("tenants")
 }
@@ -81,6 +82,7 @@ model User {
   mfaMethods           MfaMethod[]
   mfaAttempts          MfaAttempt[]
   notificationDeliveries NotificationDelivery[]
+  referralCodes        ReferralCode[]
 
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, email])
@@ -215,9 +217,10 @@ model Escrow {
   /// Stellar ledger sequence when this escrow was created
   createdLedger     BigInt       @map("created_ledger")
 
-  tenant     Tenant      @relation(fields: [tenantId], references: [id])
-  milestones Milestone[]
-  dispute    Dispute?
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  milestones    Milestone[]
+  dispute       Dispute?
+  ledgerEntries LedgerEntry[]
 
   @@index([tenantId])
   @@index([tenantId, clientAddress])
@@ -951,6 +954,62 @@ model InsuranceStake {
   @@map("insurance_stakes")
 }
 
+// ── Double-Entry Ledger ────────────────────────────────────────────────────────
+//
+// Every fund movement (funding, release, refund, fee collection, dispute
+// resolution, penalty, or manual adjustment) is recorded as a pair of rows:
+// one Debit and one Credit.  Invariant: for every escrow,
+//   SUM(amount WHERE direction=Debit) == SUM(amount WHERE direction=Credit)
+//
+// Rows are INSERT-only — no UPDATE or DELETE ever touches this table.
+
+enum LedgerAccountType {
+  Escrow
+  Buyer
+  Seller
+  Platform
+  Arbiter
+}
+
+enum LedgerDirection {
+  Debit
+  Credit
+}
+
+enum LedgerEntryType {
+  Fund
+  Release
+  Refund
+  Fee
+  Penalty
+  Adjustment
+}
+
+model LedgerEntry {
+  id          String             @id @default(cuid())
+  tenantId    String             @map("tenant_id")
+  escrowId    BigInt             @map("escrow_id")
+  accountType LedgerAccountType  @map("account_type")
+  direction   LedgerDirection
+  /// Decimal amount stored as a fixed-precision string to avoid floating-point loss.
+  amount      String
+  currency    String             @default("XLM")
+  entryType   LedgerEntryType    @map("entry_type")
+  /// Links the entry to the triggering event (Stellar tx hash, dispute id, etc.)
+  referenceId String             @map("reference_id")
+  createdAt   DateTime           @default(now()) @map("created_at")
+
+  tenant  Tenant @relation(fields: [tenantId], references: [id])
+  escrow  Escrow @relation(fields: [escrowId], references: [id])
+
+  @@index([escrowId, createdAt(sort: Desc)])
+  @@index([tenantId, escrowId])
+  @@index([accountType, direction])
+  @@index([entryType])
+  @@index([createdAt(sort: Desc)])
+  @@map("ledger_entries")
+}
+
 model AnalyticsSnapshot {
   id         String   @id @default(cuid())
   snapshotAt DateTime @map("snapshot_at")
@@ -989,4 +1048,90 @@ model OwnershipTransferLog {
   @@index([fromOwner])
   @@index([toOwner])
   @@map("ownership_transfer_logs")
+}
+
+// ── Referrals ────────────────────────────────────────────────────────────────
+
+model ReferralCode {
+  code            String   @id
+  referrerUserId  Int      @map("referrer_user_id")
+  totalReferrals  Int      @default(0) @map("total_referrals")
+  totalEarnedXlm  Decimal  @default(0) @map("total_earned_xlm") @db.Decimal(20, 7)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  referrer User             @relation(fields: [referrerUserId], references: [id])
+  earnings ReferralEarning[]
+
+  @@index([referrerUserId])
+  @@map("referral_codes")
+}
+
+enum ReferralTriggerEvent {
+  release
+  completion
+}
+
+model ReferralEarning {
+  id               String                @id @default(cuid())
+  referralCode     String                @map("referral_code")
+  escrowId         BigInt                @map("escrow_id")
+  triggeredByEvent ReferralTriggerEvent  @map("triggered_by_event")
+  earnedXlm        Decimal               @map("earned_xlm") @db.Decimal(20, 7)
+  paidOut          Boolean               @default(false) @map("paid_out")
+  paidOutAt        DateTime?             @map("paid_out_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+
+  code ReferralCode @relation(fields: [referralCode], references: [code])
+
+  @@unique([referralCode, escrowId, triggeredByEvent])
+  @@index([referralCode])
+  @@index([paidOut])
+  @@index([escrowId])
+  @@map("referral_earnings")
+}
+
+// ── Payment Streams ──────────────────────────────────────────────────────────
+
+model PaymentStream {
+  id              String   @id @default(cuid())
+  streamId        BigInt   @unique
+  senderAddress   String   @map("sender_address")
+  recipientAddress String  @map("recipient_address")
+  tokenAddress    String   @map("token_address")
+  totalAmount     String   @map("total_amount")
+  ratePerSecond   String   @map("rate_per_second")
+  startAt         DateTime @map("start_at")
+  status          String   @default("Active")
+  claimedTotal    String   @default("0") @map("claimed_total")
+  lastClaimedAt   DateTime? @map("last_claimed_at")
+  cancelledAt     DateTime? @map("cancelled_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([senderAddress])
+  @@index([recipientAddress])
+  @@index([status])
+  @@index([senderAddress, createdAt(sort: Desc)])
+  @@index([recipientAddress, createdAt(sort: Desc)])
+  @@map("payment_streams")
+}
+
+// ── Gas-Free Transaction Relayer ──────────────────────────────────────────────
+//
+// Audit trail for every transaction sponsored by the relayer. Each row records
+// which user submitted the inner transaction, which pool signer paid the fee,
+// and the resulting fee-bump envelope so relays can be reconciled on-chain.
+
+model RelayedTransaction {
+  id                  String   @id @default(cuid())
+  userAddress         String   @map("user_address")
+  sponsorAddress      String   @map("sponsor_address")
+  innerTransactionHash String  @map("inner_transaction_hash")
+  feeBumpXdr          String   @map("fee_bump_xdr") @db.Text
+  operationType       String   @map("operation_type")
+  status              String   @default("submitted")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@index([userAddress, createdAt(sort: Desc)])
+  @@index([sponsorAddress, createdAt(sort: Desc)])
+  @@map("relayed_transactions")
 }
