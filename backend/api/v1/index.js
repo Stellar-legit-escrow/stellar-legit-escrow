@@ -4,6 +4,7 @@ import { versioning } from '../middleware/version.js';
 import assetRoutes from '../routes/assetRoutes.js';
 import disputeRoutes from '../routes/disputeRoutes.js';
 import escrowRoutes from '../routes/escrowRoutes.js';
+import exportRoutes from '../routes/exportRoutes.js';
 import eventRoutes from '../routes/eventRoutes.js';
 import kycRoutes from '../routes/kycRoutes.js';
 import notificationRoutes from '../routes/notificationRoutes.js';
