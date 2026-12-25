@@ -173,15 +173,18 @@ enum MfaType {
 // ── Refresh Tokens ─────────────────────────────────────────────────────────────
 
 model RefreshToken {
-  id         String    @id @default(cuid())
+  id         String    @id @default(uuid())
   userId     Int       @map("user_id")
   tenantId   String    @map("tenant_id")
+  familyId   String    @default(uuid()) @map("family_id")
   tokenHash  String    @unique @map("token_hash")
   deviceInfo Json?     @map("device_info")
   ipAddress  String?   @map("ip_address")
   userAgent  String?   @map("user_agent")
   isActive   Boolean   @default(true) @map("is_active")
+  usedAt     DateTime? @map("used_at")
   expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
   lastUsedAt DateTime? @map("last_used_at")
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @updatedAt @map("updated_at")
@@ -189,6 +192,7 @@ model RefreshToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, tenantId])
+  @@index([familyId])
   @@index([tokenHash])
   @@index([expiresAt])
   @@index([isActive])
