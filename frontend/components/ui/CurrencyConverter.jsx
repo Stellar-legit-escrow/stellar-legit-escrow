@@ -46,7 +46,7 @@ async function fetchFiatRate(from, to) {
   const cached = marketCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) return cached;
 
-  const response = await fetch(`https://api.exchangerate.host/latest?base=${from}&symbols=${to}`, {
+  const response = await fetch(`https://allratestoday.com/api/compat/exchangerate-host/latest?base=${from}&symbols=${to}`, {
     signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) return null;
